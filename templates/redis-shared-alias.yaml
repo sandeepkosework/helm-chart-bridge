@@ -1,0 +1,31 @@
+{{- /*
+An alias for the shared Redis under the name the apps look for.
+
+The apps build "<TENANT_ID>-qraie-redis-shared" themselves, and for a tenant with a loginId
+(hbss-bridgestg -> hbss) TENANT_ID is that login ID, while the Service is named after tenant.id
+(hbss-bridgestg-qraie-redis-shared). This ExternalName Service answers on the login-ID name and points
+at the real one, so those apps find Redis. Only the connection is aliased: the password and host
+env the chart sets are unchanged.
+
+Not rendered when the two names are the same (the Services already carry the login ID as their
+prefix), when the tenant has no loginId, or when qraie-redis-shared is disabled.
+*/ -}}
+{{- if .Values.tenant.loginId }}
+{{- $redis := dict }}
+{{- range .Values.services }}{{- if eq .name "qraie-redis-shared" }}{{ $redis = . }}{{- end }}{{- end }}
+{{- if and $redis (eq (include "tenant-app.serviceEnabled" (dict "svc" $redis "disabledServices" .Values.disabledServices)) "true") }}
+{{- $real := printf "%s-qraie-redis-shared" (include "tenant-app.slug" .) }}
+{{- $alias := printf "%s-qraie-redis-shared" (include "tenant-app.loginPrefix" .) }}
+{{- if ne $alias $real }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $alias }}
+  labels:
+    {{- include "tenant-app.labels" . | nindent 4 }}
+spec:
+  type: ExternalName
+  externalName: {{ printf "%s.%s.svc.cluster.local" $real .Release.Namespace }}
+{{- end }}
+{{- end }}
+{{- end }}
