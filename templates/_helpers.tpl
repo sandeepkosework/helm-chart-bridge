@@ -30,6 +30,18 @@ t-{{ .Values.tenant.id }}
 {{ .Values.tenant.id }}
 {{- end -}}
 {{- end }}
+{{- /*
+The login ID as a Service-name prefix ("hbss" for a tenant named "hbss-bridgestg"), with the same
+"t-" rule for a leading digit as tenant-app.slug. Empty when the tenant has no loginId.
+*/ -}}
+{{- define "tenant-app.loginPrefix" -}}
+{{- $base := .Values.tenant.loginId | default "" -}}
+{{- if regexMatch "^[0-9]" $base -}}
+t-{{ $base }}
+{{- else -}}
+{{ $base }}
+{{- end -}}
+{{- end }}
 {{- define "tenant-app.serviceEnabled" -}}
 {{- if eq .svc.enabled false -}}
 false
