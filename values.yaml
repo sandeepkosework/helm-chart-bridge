@@ -33,8 +33,9 @@ imagePullSecrets:
 # Passwords and keys do NOT belong here.
 commonEnv:
   # The tenant's login ID (tenant.loginId, which is tenant.name unless the operator sets one), not the
-  # slug (tenant.id): it is the tenant ID the seed Job stores in the databases.
-  TENANT_ID: "{{ .Values.tenant.loginId | default .Values.tenant.name }}"
+  # slug (tenant.id), UPPER-CASED: the onboarding server stores and matches tenant IDs in upper case
+  # (case-sensitive), so TENANT_ID must be e.g. HBSSA for its record to be found.
+  TENANT_ID: "{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
   VIRTUAL_HOST: "{{ .Values.tenant.domain }}"
 # Pod-level security context for every service's pods. fsGroup makes mounted
 # volumes group-writable for the container's process: PersistentVolumes are
@@ -1050,7 +1051,7 @@ services:
         service: qraie-redis-shared
         field: port
     plainEnv:
-      TENANT_IDS: "{{ .Values.tenant.loginId | default .Values.tenant.name }}"
+      TENANT_IDS: "{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
     resources:
       requests:
         cpu: 100m
