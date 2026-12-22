@@ -154,6 +154,24 @@ serviceSecrets:
   secretName: service-secret
   remotePath: ""   # default: secret/k8s/<tenant.id>/<service-name>
   refreshInterval: 1m
+# JSON files services read from /vault/secrets/tenants/<TENANT>/<name>.json (the old compose hosts had them
+# on disk). Each file is one Vault secret, read by one ExternalSecret into the K8s Secret <tenant.id>-tf-<name>;
+# the file is the secret's keys as JSON. A service mounts all of them with a persistence entry
+# `type: tenantFiles` + mountPath. A file whose Vault path is missing is just absent (optional), the pod still starts.
+#   remotePath default: secret/k8s/<tenant_id>/tenant-files/<name>
+#   clientSecrets: true = the flat Vault keys <service>: <secret> become {"<service>": {"clientSecret": "<secret>"}}
+tenantFiles:
+  enabled: true
+  refreshInterval: 1m
+  files:
+    - name: service-clients
+      remotePath: secret/k8s/<tenant_id>/service-clients
+      clientSecrets: true
+    - name: acl-server
+    - name: bridge-cp-wtl
+    - name: bridge-fe
+    - name: prism
+    - name: tranops-backend
 # OCIR pull credentials for the private iad.ocir.io images most services
 # above use -- ONE Vault path, same as commonSecrets, read by every tenant's
 # own SecretStore and materialized as a kubernetes.io/dockerconfigjson
@@ -479,9 +497,10 @@ services:
     # up (nothing here observed it actually spawning sibling containers at
     # request time) — it still shares the tenant ServiceAccount (see
     # templates/rbac.yaml) if that need shows up later.
-    - type: hostPath
-      path: /vault/secrets
-      mountPath: /vault/secrets
+    # Was a hostPath /vault/secrets (empty on k8s). A Secret can't be mounted under a read-only
+    # hostPath, so the tenant files (tenantFiles above) are mounted directly instead.
+    - type: tenantFiles
+      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
       readOnly: true
   - name: bridge-cp-conductor-redis
     enabled: true
@@ -592,9 +611,8 @@ services:
       maxReplicas: 3
       targetCPUUtilizationPercentage: 70
     persistence:
-    - type: hostPath
-      path: /vault/secrets
-      mountPath: /vault/secrets
+    - type: tenantFiles
+      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
       readOnly: true
 
 ## controlops-server
@@ -1264,7 +1282,10 @@ services:
       minReplicas: 1
       maxReplicas: 3
       targetCPUUtilizationPercentage: 70
-    persistence: []
+    persistence:
+    - type: tenantFiles
+      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
+      readOnly: true
 
 ##iot-broker-data
     
@@ -1648,7 +1669,10 @@ services:
       minReplicas: 1
       maxReplicas: 3
       targetCPUUtilizationPercentage: 70
-    persistence: []
+    persistence:
+    - type: tenantFiles
+      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
+      readOnly: true
 
 ## prism-ui
     
@@ -1741,9 +1765,8 @@ services:
       maxReplicas: 3
       targetCPUUtilizationPercentage: 70
     persistence:
-    - type: hostPath
-      path: /vault/secrets
-      mountPath: /vault/secrets
+    - type: tenantFiles
+      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
       readOnly: true
     - type: pvc
       name: prism-videos

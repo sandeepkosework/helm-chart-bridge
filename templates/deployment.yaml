@@ -133,12 +133,12 @@ spec:
 {{- if $svc.persistence }}
           volumeMounts:
 {{- range $v := $svc.persistence }}
-{{- $volKey := $v.name }}
+{{- $volKey := default "tenant-files" $v.name }}
 {{- if eq $v.type "hostPath" }}
 {{- $volKey = ($v.path | replace "/" "-" | replace "." "-" | trimAll "-") }}
 {{- end }}
             - name: {{ printf "%s-%s" $name $volKey | trunc 63 | trimSuffix "-" }}
-              mountPath: {{ $v.mountPath }}
+              mountPath: {{ tpl $v.mountPath $ }}
 {{- if $v.subPath }}
               subPath: {{ $v.subPath }}
 {{- end }}
@@ -149,7 +149,7 @@ spec:
       volumes:
 {{- $seenVolumes := dict }}
 {{- range $v := $svc.persistence }}
-{{- $volKey := $v.name }}
+{{- $volKey := default "tenant-files" $v.name }}
 {{- if eq $v.type "hostPath" }}
 {{- $volKey = ($v.path | replace "/" "-" | replace "." "-" | trimAll "-") }}
 {{- end }}
@@ -164,6 +164,14 @@ spec:
           hostPath:
             path: {{ $v.path }}
             type: DirectoryOrCreate
+{{- else if eq $v.type "tenantFiles" }}
+          projected:
+            sources:
+{{- range $f := $.Values.tenantFiles.files }}
+              - secret:
+                  name: {{ printf "%s-tf-%s" $.Values.tenant.id $f.name }}
+                  optional: true
+{{- end }}
 {{- else }}
           configMap:
             name: {{ $v.name }}
