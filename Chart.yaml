@@ -1,8 +1,11 @@
 apiVersion: v2
-name: helm-chart-bridge
-description: Generic multi-tenant Helm chart for the Bridge tenant stack
+name: livekit-stack
+description: LiveKit voice-agent stack (livekit-server, egress, SIP, coturn, redis, API, agent, prometheus) ported from docker-compose
 type: application
-version: 0.1.13
-appVersion: "1.0"
-annotations:
-  org.opencontainers.image.source: https://github.com/sandeepkosework/helm-chart-bridge
+version: 0.2.0
+appVersion: "stg"
+keywords:
+  - livekit
+  - webrtc
+  - sip
+  - voice-agent

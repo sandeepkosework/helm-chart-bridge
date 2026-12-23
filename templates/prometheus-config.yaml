@@ -1,0 +1,43 @@
+{{- if .Values.prometheus.enabled }}
+{{- $c := .Values.prometheus }}
+{{- $name := "prometheus" }}
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: prometheus-config
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+data:
+  prometheus.yml: |
+    global:
+      scrape_interval: {{ $c.scrapeInterval }}
+      evaluation_interval: {{ $c.scrapeInterval }}
+    scrape_configs:
+      - job_name: prometheus
+        metrics_path: {{ trimSuffix "/" $c.externalUrl }}/metrics
+        static_configs:
+          - targets: ["localhost:{{ $c.port }}"]
+      {{- if $.Values.livekitAgent.enabled }}
+      - job_name: livekit-agent
+        static_configs:
+          - targets: ["livekit-agent:{{ $.Values.livekitAgent.prometheusPort }}"]
+      {{- end }}
+      {{- if $.Values.livekitServer.enabled }}
+      - job_name: livekit-server
+        static_configs:
+          - targets: ["livekit-server:{{ $.Values.livekitServer.prometheusPort }}"]
+      {{- end }}
+      {{- if $.Values.sip.enabled }}
+      - job_name: livekit-sip
+        static_configs:
+          - targets: ["livekit-sip:{{ $.Values.sip.prometheusPort }}"]
+      {{- end }}
+      {{- if $.Values.egress.enabled }}
+      - job_name: egress
+        static_configs:
+          - targets: ["egress:{{ $.Values.egress.prometheusPort }}"]
+      {{- end }}
+      {{- with $c.extraScrapeConfigs }}
+      {{- toYaml . | nindent 6 }}
+      {{- end }}
+{{- end }}

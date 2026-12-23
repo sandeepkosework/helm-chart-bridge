@@ -1,0 +1,80 @@
+{{- if .Values.coturn.enabled }}
+{{- $c := .Values.coturn }}
+{{- $name := "coturn" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
+      annotations:
+        checksum/turn: {{ include (print $.Template.BasePath "/secret-turn.yaml") $ | sha256sum }}
+    spec:
+      {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
+      {{- include "lk.hostNetwork" $c | nindent 6 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "lk.image" $c.image }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          env:
+            - name: TURN_USER
+              valueFrom:
+                secretKeyRef: {name: coturn-credentials, key: TURN_USER}
+          # $(TURN_USER) is expanded by Kubernetes, so the password never sits in the pod spec
+          args:
+            - -n
+            - --log-file=stdout
+            - --fingerprint
+            - --lt-cred-mech
+            - --realm={{ $.Values.turn.realm }}
+            - --user=$(TURN_USER)
+            - --listening-ip=0.0.0.0
+            - --relay-ip={{ $c.relayIP }}
+            - --external-ip={{ $c.externalIP }}
+            - --listening-port={{ $c.listeningPort }}
+            - --tls-listening-port={{ $c.tlsListeningPort }}
+            - --cert=/certs/tls.crt
+            - --pkey=/certs/tls.key
+            - --min-port={{ $c.minPort }}
+            - --max-port={{ $c.maxPort }}
+            {{- range $c.extraArgs }}
+            - {{ . | quote }}
+            {{- end }}
+          ports:
+            - {name: turn-udp, containerPort: {{ $c.listeningPort }}, protocol: UDP}
+            - {name: turn-tcp, containerPort: {{ $c.listeningPort }}, protocol: TCP}
+            - {name: turns, containerPort: {{ $c.tlsListeningPort }}, protocol: TCP}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - {name: certs, mountPath: /certs, readOnly: true}
+      volumes:
+        - name: certs
+          secret:
+            secretName: {{ include "lk.tlsSecret" $ }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  selector:
+    {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 4 }}
+  ports:
+    - {name: turn-udp, port: {{ $c.listeningPort }}, targetPort: turn-udp, protocol: UDP}
+    - {name: turn-tcp, port: {{ $c.listeningPort }}, targetPort: turn-tcp, protocol: TCP}
+    - {name: turns, port: {{ $c.tlsListeningPort }}, targetPort: turns, protocol: TCP}
+{{- end }}

@@ -1,0 +1,65 @@
+{{- if .Values.egress.enabled }}
+{{- $c := .Values.egress }}
+{{- $name := "egress" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/secret-configs.yaml") $ | sha256sum }}
+    spec:
+      {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
+      terminationGracePeriodSeconds: {{ $c.terminationGracePeriodSeconds }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "lk.image" $c.image }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          env:
+            - {name: EGRESS_CONFIG_FILE, value: /etc/egress/egress.yaml}
+          securityContext:
+            capabilities:
+              add: ["SYS_ADMIN"]   # same as compose cap_add (Chrome sandbox)
+          ports:
+            - {name: metrics, containerPort: {{ $c.prometheusPort }}}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /etc/egress, readOnly: true}
+            {{- if $.Values.persistence.recordings.enabled }}
+            - {name: recordings, mountPath: /out}
+            {{- end }}
+      volumes:
+        - name: config
+          secret:
+            secretName: livekit-configs
+            items:
+              - {key: egress.yaml, path: egress.yaml}
+        {{- if $.Values.persistence.recordings.enabled }}
+        - name: recordings
+          persistentVolumeClaim:
+            claimName: {{ $.Values.persistence.recordings.existingClaim | default "recordings" }}
+        {{- end }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  selector:
+    {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 4 }}
+  ports:
+    - {name: metrics, port: {{ $c.prometheusPort }}, targetPort: metrics}
+{{- end }}

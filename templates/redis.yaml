@@ -1,0 +1,57 @@
+{{- if .Values.redis.enabled }}
+{{- $c := .Values.redis }}
+{{- $name := "redis" }}
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  selector:
+    {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 4 }}
+  ports:
+    - {name: redis, port: {{ $c.port }}, targetPort: redis}
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  serviceName: {{ $name }}
+  replicas: 1
+  selector:
+    matchLabels:
+      {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
+    spec:
+      {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "lk.image" $c.image }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          args: ["redis-server", "--appendonly", "yes", "--port", "{{ $c.port }}"]
+          ports:
+            - {name: redis, containerPort: {{ $c.port }}}
+          readinessProbe:
+            exec: {command: ["redis-cli", "-p", "{{ $c.port }}", "ping"]}
+            periodSeconds: 5
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - {name: data, mountPath: /data}
+  volumeClaimTemplates:
+    - metadata:
+        name: data
+      spec:
+        accessModes: ["ReadWriteOnce"]
+        {{- include "lk.storageClass" (dict "root" $ "sc" $c.persistence.storageClass) | nindent 8 }}
+        resources:
+          requests:
+            storage: {{ $c.persistence.size }}
+{{- end }}

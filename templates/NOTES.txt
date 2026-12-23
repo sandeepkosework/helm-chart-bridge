@@ -1,0 +1,23 @@
+livekit-stack {{ .Chart.Version }} installed in namespace {{ .Release.Namespace }}.
+
+Public endpoints (via Ingress):
+  LiveKit signalling : wss://{{ .Values.domains.livekit }}
+  API                : https://{{ .Values.domains.api }}
+{{- if .Values.prometheus.enabled }}
+  Prometheus UI      : https://{{ .Values.domains.api }}{{ .Values.prometheus.externalUrl }} (proxied by livekit-api)
+{{- end }}
+
+Ports that must be open on the node firewall / cloud security group
+(these pods use hostNetwork, NOT the Ingress):
+{{- if .Values.livekitServer.enabled }}
+  livekit-server : {{ .Values.livekitServer.rtc.tcpPort }}/tcp, {{ .Values.livekitServer.rtc.portRangeStart }}-{{ .Values.livekitServer.rtc.portRangeEnd }}/udp
+{{- end }}
+{{- if .Values.sip.enabled }}
+  livekit-sip    : {{ .Values.sip.sipPort }}/udp+tcp, {{ .Values.sip.rtpPortStart }}-{{ .Values.sip.rtpPortEnd }}/udp
+{{- end }}
+{{- if .Values.coturn.enabled }}
+  coturn         : {{ .Values.coturn.listeningPort }}/udp+tcp, {{ .Values.coturn.tlsListeningPort }}/tcp, {{ .Values.coturn.minPort }}-{{ .Values.coturn.maxPort }}/udp
+{{- end }}
+
+Check status:
+  kubectl -n {{ .Release.Namespace }} get pods,svc,ingress,pvc

@@ -1,1980 +1,265 @@
+# =====================================================================
+# livekit-stack - default values
+# Service names are fixed (livekit-server, redis, coturn, livekit-api,
+# livekit-agent, livekit-sip, egress, prometheus) because the
+# app images resolve them by those names, exactly as in docker-compose.
+# => install ONE release per namespace.
+# Secrets (apiSecret, TURN password, Mongo URI, .env) are NOT set here:
+# pass them from a separate, uncommitted file (see secrets.example.yaml).
+# =====================================================================
 
+global:
+  imagePullSecrets: []          # e.g. [{name: ocir-pull-secret}] for iad.ocir.io
+  storageClass: ""              # "" = cluster default
+  nodeSelector: {}              # applied to every pod unless overridden per component
+  tolerations: []
 
-nameOverride: tenant-app
-# Placeholders — every real deployment MUST override tenant.* via a
-# per-tenant values file (see examples/). Left unset-looking on purpose so
-# an accidental `helm install` without -f fails loudly instead of silently
-# reusing another tenant's identity.
-tenant:
-  id: changeme
-  name: changeme
-  namespace: changeme
-  domain: changeme.qraie.ai
-  # The tenant ID the pods get as TENANT_ID (and wfm-microservice as TENANT_IDS), when it is not
-  # the same as name: for "chetan-bridgestg" the databases hold "chetan", the part before the first
-  # hyphen. Empty (the default) means name. Set by the tenant-operator.
-  loginId: ""
-# Stopgap while tenant hostnames have no DNS record: adds an /etc/hosts entry
-# mapping this tenant's domain (tenant.domain above) to this IP in every pod the
-# chart creates (each service's Deployment and the erep Pod template). Set to ""
-# to disable, e.g. once DNS resolves the names. Pods pick it up when they are
-# (re)created, so existing ones need a restart.
-hostAliasIp: "192.168.85.207"
-# true = the tenant is archived: every service runs zero replicas, the autoscalers and the ingress are
-# not rendered, and everything else (namespace, volumes, secrets) stays, so setting it back to false
-# starts the tenant exactly as it was. The operator sets this in the tenant's file; see the README.
-archived: false
-imagePullSecrets:
-- ocir-registry
-# Env vars added to EVERY service's container, visible here instead of in
-# Vault. Values may use Helm templates (e.g. {{ .Values.tenant.id }}), so
-# they follow each tenant's own tenant.* values. A service overrides a key by
-# setting it in its own plainEnv, or leaves one out with `omitCommonEnv: [KEY]`.
-# Passwords and keys do NOT belong here.
-commonEnv:
-  # The tenant's login ID (tenant.loginId, which is tenant.name unless the operator sets one), not the
-  # slug (tenant.id), UPPER-CASED: the onboarding server stores and matches tenant IDs in upper case
-  # (case-sensitive), so TENANT_ID must be e.g. HBSSA for its record to be found.
-  TENANT_ID: "{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
-  VIRTUAL_HOST: "{{ .Values.tenant.domain }}"
-# Pod-level security context for every service's pods. fsGroup makes mounted
-# volumes group-writable for the container's process: PersistentVolumes are
-# created root-owned, so an app that runs as a non-root user (e.g. `USER node`)
-# otherwise cannot create folders in them -- the crash
-#   EACCES: permission denied, mkdir '/src/app/uploads/ask'
-# Kubernetes also adds fsGroup as a supplementary group of the container's
-# process, so this works whatever UID the image runs as. OnRootMismatch changes
-# ownership only when the volume's root isn't already right, instead of
-# recursively on every start. Override per service with services[].
-# podSecurityContext (set `podSecurityContext: {}` there to opt a service out).
-podSecurityContext:
-  fsGroup: 1000
-  fsGroupChangePolicy: OnRootMismatch
-storage:
-  createStorageClass: true
-  reclaimPolicy: Delete
-  volumeBindingMode: Immediate
-# Per-service path rewrite (compose's VIRTUAL_PATH / VIRTUAL_DEST): a service
-# with `ingressPath` AND `ingressRewriteTo` gets its own Ingress that replaces
-# the ingressPath prefix with ingressRewriteTo before the request reaches the
-# pod, e.g. ingressPath /galaxy/erepapi/ + ingressRewriteTo "/" turns
-# /galaxy/erepapi/api/ereps into /api/ereps. Without ingressRewriteTo the path
-# is passed through unchanged, in the main Ingress. See templates/ingress.yaml.
-# A service that rewrites can also list `ingressExtraPaths`: more paths added to
-# its same Ingress, each a full regex whose capture group 2 is the path sent to
-# the pod (the rewrite-target is "<ingressRewriteTo>/$2" for all of them).
+# Public hostnames (replaces nginx-proxy VIRTUAL_HOST; served by the cluster's existing ingress-nginx)
+domains:
+  livekit: livekitstg-b.qraie.ai   # wss:// signalling -> livekit-server:7880
+  api: livekitstg.qraie.ai         # https:// -> livekit-api:8000
+
 ingress:
   enabled: true
   className: nginx
-  # Applied to the tenant's Ingress. Long proxy timeouts (seconds) keep
-  # websocket / long-running requests (e.g. socket.io, SSE) from being cut
-  # off by ingress-nginx's 60s defaults. A tenant values file can add or
-  # override single keys here -- annotations is a map, so Helm merges it.
-  annotations:
-    nginx.ingress.kubernetes.io/proxy-read-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-send-timeout: "3600"
-    nginx.ingress.kubernetes.io/proxy-connect-timeout: "60"
-  # TLS for the tenant host. enabled: true lists tenant.domain in the Ingress
-  # `tls:` section, which also makes ingress-nginx redirect HTTP to HTTPS.
-  #   secretName: ''   (default) no Secret is named, so the controller serves
-  #                    its DEFAULT certificate (--default-ssl-certificate,
-  #                    typically a wildcard such as *.qraie.ai). Nothing to
-  #                    create per tenant; tenant.domain must be covered by it.
-  #   secretName: x    use a TLS Secret named x in the tenant's own namespace
-  #                    (an Ingress can't reference a Secret in another one).
-  # enabled: false = plain HTTP, no redirect.
+  annotations: {}
   tls:
     enabled: true
-    secretName: ''
-# Vault connection for this tenant's own SecretStore (templates/secretstore.yaml)
-# -- one namespaced SecretStore per tenant release, authenticating via
-# Kubernetes auth with a namespace-label-selector-bound role, rather than a
-# single cluster-wide ClusterSecretStore + static token. This is what lets a
-# brand-new tenant namespace authenticate to Vault with zero manual `vault
-# write` step beyond the one-time cluster setup (see doc). The Argo CD
-# ApplicationSet deploying this chart must stamp `vault.namespaceLabel`'s
-# key/value (see below) onto the tenant namespace via
-# syncPolicy.managedNamespaceMetadata.labels for the role's selector to match.
-vault:
-  server: http://vault.vault.svc:8200
-  path: secret
-  version: v2
-  mountPath: kubernetes
-  role: qraie-bridge
-  namespaceLabel:
-    key: qraie-bridge-tenant
-    value: "true"
-# Three layers of Vault-backed secrets. Every layer is an ExternalSecret
-# (templates/externalsecret.yaml) read through this tenant's own SecretStore
-# and pulled into pods via envFrom (templates/deployment.yaml), least to
-# most specific -- a later layer wins on a key an earlier one also defines:
-#   1. tenantcommonSecrets   -- org-wide, same for every tenant
-#   2. servicecommonSecrets  -- this tenant's, shared by all its services
-#   3. serviceSecrets        -- this tenant's, one per service
-# Layers 2 and 3 derive their Vault path from tenant.id automatically, so
-# leave remotePath empty: layer 2 reads secret/k8s/<tenant.id>/service-common
-# and layer 3 reads secret/k8s/<tenant.id>/<service-name>. Set remotePath
-# only to override; it may then use the placeholders <tenant_id> and
-# <service-name>, substituted at render time.
-#
-# 1. Org-wide secrets shared by every tenant (e.g. shared Redis/Mongo host,
-# third-party API keys used in common) -- ONE Vault path, ONE K8s Secret
-# per tenant namespace, injected into EVERY enabled service automatically.
-# NOT tenant-scoped and nothing copies it -- every tenant's ExternalSecret
-# reads the exact same Vault path live, so an update here reaches every
-# tenant on its next refresh. Populate secret/k8s/tenant-common manually;
-# nothing writes to it automatically.
-tenantcommonSecrets:
+    secretName: qraie-ai-tls       # existing kubernetes.io/tls secret (or created by cert-manager)
+    certManager:
+      enabled: false
+      clusterIssuer: letsencrypt-prod
+
+# Shared LiveKit API credentials (server, egress, sip, api, agent)
+livekit:
+  apiKey: devkey
+  apiSecret: ""                    # REQUIRED - set in secrets file
+
+# Coturn / TURN credentials, used by coturn and livekit-server turn_servers
+turn:
+  username: hbssturn
+  password: ""                     # REQUIRED - set in secrets file
+  realm: qraie.ai
+
+# ---------------------------------------------------------------------
+# LiveKit Server
+# ---------------------------------------------------------------------
+livekitServer:
   enabled: true
-  secretName: tenant-common-secret
-  remotePath: secret/k8s/tenant-common
-  refreshInterval: 1m
-# 2. Values shared across all of THIS tenant's own services, but not with
-# other tenants (e.g. this tenant's own Redis host/password). One K8s
-# Secret per tenant, injected into EVERY enabled service automatically.
-servicecommonSecrets:
+  image:
+    repository: livekit/livekit-server
+    tag: latest                    # pin a version for production
+    pullPolicy: IfNotPresent
+  # WebRTC needs a UDP port RANGE reachable from the internet. Kubernetes
+  # Services cannot expose ranges, so the pod uses the node's network.
+  hostNetwork: true
+  port: 7880
+  rtc:
+    nodeIP: 50.250.39.163          # public IP of the node running livekit-server
+    useExternalIP: false
+    tcpPort: 7881
+    portRangeStart: 50100
+    portRangeEnd: 50200
+  # credentials are filled in from turn.username / turn.password
+  turnServers:
+    - host: livekitstg-b.qraie.ai
+      port: 3478
+      protocol: udp
+    - host: livekitstg-b.qraie.ai
+      port: 5349
+      protocol: tls
+  logLevel: info
+  prometheusPort: 6789
+  extraConfig: {}                  # extra top-level keys appended to livekit.yaml
+  resources:
+    requests: {cpu: 500m, memory: 512Mi}
+    limits: {memory: 2Gi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------
+# Egress (recording)
+# ---------------------------------------------------------------------
+egress:
   enabled: true
-  secretName: service-common-secret
-  remotePath: ""   # default: secret/k8s/<tenant.id>/service-common
-  refreshInterval: 1m
-# 3. Secrets scoped to a single service of a single tenant: one K8s Secret
-# per enabled service (<tenant.id>-<service-name>-<secretName>), injected
-# into that service ONLY.
-#
-# Per service, each layer can be turned off in its services[] entry:
-#   secrets:
-#     tenantCommon: false    # skip layer 1 for this service
-#     serviceCommon: false   # skip layer 2 for this service
-#     service: false         # skip layer 3: no ExternalSecret, no Vault path
-# A layer is delivered to a service only if it is on BOTH here (the global
-# `enabled` of that layer) and in the service's own `secrets:`. An omitted
-# flag counts as true.
-serviceSecrets:
+  image:
+    repository: livekit/egress
+    tag: latest
+    pullPolicy: IfNotPresent
+  prometheusPort: 9091
+  # let in-progress recordings finish before the pod is killed
+  terminationGracePeriodSeconds: 3600
+  extraConfig: {}
+  resources:
+    requests: {cpu: "1", memory: 1Gi}
+    limits: {memory: 4Gi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------
+# LiveKit SIP
+# ---------------------------------------------------------------------
+sip:
   enabled: true
-  secretName: service-secret
-  remotePath: ""   # default: secret/k8s/<tenant.id>/<service-name>
-  refreshInterval: 1m
-# JSON files services read from /vault/secrets/tenants/<TENANT>/<name>.json (the old compose hosts had them
-# on disk). Each file is one Vault secret, read by one ExternalSecret into the K8s Secret <tenant.id>-tf-<name>;
-# the file is the secret's keys as JSON. A service mounts all of them with a persistence entry
-# `type: tenantFiles` + mountPath. A file whose Vault path is missing is just absent (optional), the pod still starts.
-#   remotePath default: secret/k8s/<tenant_id>/tenant-files/<name>
-#   clientSecrets: true = the flat Vault keys <service>: <secret> become {"<service>": {"clientSecret": "<secret>"}}
-tenantFiles:
+  image:
+    repository: livekit/sip
+    tag: latest
+    pullPolicy: IfNotPresent
+  hostNetwork: true                # SIP + RTP UDP range must be reachable from Twilio
+  sipPort: 5060
+  rtpPortStart: 50201
+  rtpPortEnd: 50400
+  useExternalIP: true
+  logLevel: info
+  prometheusPort: 9092
+  # anything from your existing ./sip/config.yaml not covered above (e.g. tls:)
+  extraConfig: {}
+  resources:
+    requests: {cpu: 250m, memory: 256Mi}
+    limits: {memory: 1Gi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------
+# Coturn
+# ---------------------------------------------------------------------
+coturn:
   enabled: true
-  refreshInterval: 1m
-  files:
-    - name: service-clients
-      remotePath: secret/k8s/<tenant_id>/service-clients
-      clientSecrets: true
-    - name: acl-server
-    - name: bridge-cp-wtl
-    - name: bridge-fe
-    - name: prism
-    - name: tranops-backend
-# OCIR pull credentials for the private iad.ocir.io images most services
-# above use -- ONE Vault path, same as commonSecrets, read by every tenant's
-# own SecretStore and materialized as a kubernetes.io/dockerconfigjson
-# Secret literally named `ocirPullSecret.secretName` in that tenant's
-# namespace. Referenced by every pod via imagePullSecrets (see values.yaml's
-# own `imagePullSecrets` list and templates/deployment.yaml). Populate
-# secret/k8s/ocir-pull-secret manually (key: dockerconfigjson, a full
-# ~/.docker/config.json-shaped JSON string) -- nothing writes to it
-# automatically, same as commonSecrets.
-ocirPullSecret:
+  image:
+    repository: coturn/coturn
+    tag: latest
+    pullPolicy: IfNotPresent
+  hostNetwork: true                # same as compose network_mode: host
+  listeningPort: 3478
+  tlsListeningPort: 5349
+  minPort: 49152
+  maxPort: 49200
+  relayIP: 192.168.85.34           # node private IP
+  externalIP: 50.250.39.163/192.168.85.34   # public/private mapping
+  tlsSecretName: ""                # "" = ingress.tls.secretName
+  extraArgs: []
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------
+# Redis
+# ---------------------------------------------------------------------
+redis:
+  enabled: true                    # false = use externalAddress (managed Redis)
+  externalAddress: ""              # host:port, when enabled=false
+  image:
+    repository: redis
+    tag: 7-alpine
+    pullPolicy: IfNotPresent
+  port: 6379
+  persistence:
+    size: 5Gi
+    storageClass: ""
+  resources:
+    requests: {cpu: 100m, memory: 128Mi}
+    limits: {memory: 512Mi}
+
+# ---------------------------------------------------------------------
+# Shared settings for livekit-api and livekit-agent (same image)
+# ---------------------------------------------------------------------
+app:
+  image:
+    repository: iad.ocir.io/hbssoc/livekit-agent
+    tag: stg
+    pullPolicy: Always
+  logFormat: json
+  # MongoDB runs on an EXTERNAL machine (decided 2026-12-18); the chart never deploys it
+  mongoUri: ""                     # REQUIRED - set in secrets file
+  mongoDbName: agent_configs
+  twilio:
+    trunkName: livekit-agent
+    terminationUser: ""
+    terminationPass: ""
+  # Contents of the compose .env file, rendered into Secret "app-env" (envFrom)
+  env: {}
+  # Use an existing Secret instead of app.env/mongoUri/twilio creds
+  existingEnvSecret: ""
+  # Inject LIVEKIT_API_KEY / LIVEKIT_API_SECRET from livekit.* into api + agent
+  injectLivekitKeys: true
+  # /vault/secrets in compose:
+  #   none     - not mounted
+  #   hostPath - mount the node's /vault/secrets (same as compose)
+  #   injector - Vault Agent Injector; put its annotations in injectorAnnotations
+  vault:
+    mode: none
+    hostPath: /vault/secrets
+    injectorAnnotations: {}
+
+livekitApi:
   enabled: true
-  secretName: ocir-regcred
-  remotePath: secret/k8s/ocir-pull-secret
-  refreshInterval: 1h
+  replicas: 1
+  port: 8000
+  twilioPhoneNumbers: "+14782947939"
+  extraEnv: []                     # [{name: X, value: Y}]
+  resources:
+    requests: {cpu: 250m, memory: 512Mi}
+    limits: {memory: 2Gi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+livekitAgent:
+  enabled: true
+  replicas: 1
+  skipEgress: "0"
+  prometheusPort: 9100
+  twilioPhoneNumbers: "+14472003528"
+  extraEnv: []
+  resources:
+    requests: {cpu: "1", memory: 2Gi}
+    limits: {memory: 4Gi}
+  nodeSelector: {}
+  tolerations: []
+  affinity: {}
+
+# ---------------------------------------------------------------------
+# Shared volumes (compose ./recordings and ./transcripts)
+# egress, api and agent all mount them -> ReadWriteMany when pods can
+# land on different nodes.
+# ---------------------------------------------------------------------
 persistence:
-  bridge-cp-wtl-sr-instances:
+  recordings:
     enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  bridge-cp-redis-dispatcher:
+    existingClaim: ""
+    size: 50Gi
+    accessMode: ReadWriteMany
+    storageClass: ""
+  transcripts:
     enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  bridge-cp-redis-data:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce        
-  # Dedicated PVCs for qraie-redis-shared/qraie-redis, separate from
-  # bridge-cp-redis-data (bridge-cp-conductor-redis): two separate
-  # Deployments (separate pods) both claiming the same PVC name would fight
-  # over one ReadWriteOnce volume, unlike the same PVC being mounted twice
-  # within ONE pod (which templates/deployment.yaml already dedupes safely).
-  qraie-redis-shared-data:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  qraie-redis-data:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  erep-generated:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  erep-logs:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  qraie-attachments:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  iot-vlm-deepface:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  iot-vlm-db:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  prism-videos:
-    enabled: true
+    existingClaim: ""
     size: 10Gi
-    accessModes:
-    - ReadWriteOnce
-  voxflow-agents:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  voxflow-mcp:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-  radicale-data:
-    enabled: true
-    size: 5Gi
-    accessModes:
-    - ReadWriteOnce
-# Listing a service's name here disables it regardless of its own
-# `enabled: true` in the services[] entry above -- disabledServices always
-# wins over a service's own enabled flag, never the other way around.
-disabledServices: []
-# Per-tenant service settings, keyed by services[].name. services[] above holds the
-# defaults for every tenant; put this in ONE tenant's values file (tenants/<tenant>.yaml,
-# which the tenant-operator fills in) to change that tenant only:
-#
-#   serviceConfig:
-#     bridge:
-#       image: {repository: gitea.example/gitadmin/bridge, tag: v1.4.2, pullPolicy: Always}
-#       resources:
-#         requests: {cpu: 250m, memory: 256Mi}
-#         limits:   {cpu: "1", memory: 2Gi}
-#       replicas: 2
-#       autoscaling: {enabled: true, minReplicas: 2, maxReplicas: 6, targetCPUUtilizationPercentage: 65}
-#       probes:
-#         readinessProbe: {httpGet: {path: /health, port: 3000}, periodSeconds: 10}
-#       plainEnv: {LOG_LEVEL: debug}
-#       command: [node, server.js]
-#
-# What is given replaces the same value in services[]; what is not given stays as in
-# services[]. resources, autoscaling and plainEnv are merged key by key (naming only
-# limits.memory keeps every other request and limit). A probe named under probes replaces that
-# whole probe, and {} removes it. command replaces the whole list. replicas: 0 is honoured. An
-# empty tag or repository counts as unset. The erep Pod template follows erep-server's image.
-# A name that is not a service in this chart, a key outside the list above, or a value of the
-# wrong shape fails the render with a message saying which.
-serviceConfig: {}
-# Where services get their listen port (see each service's `portEnv`).
-#
-#   chart   (default)  Each name in a service's `portEnv` is set to that
-#                      service's first containerPort, in the container's
-#                      `env`. That beats the envFrom secrets, so the app
-#                      listens on the port the Service/ingress/probes use
-#                      even if Vault has a different or empty value.
-#   secret             `portEnv` is ignored: the port comes from the
-#                      service's Vault-backed secrets, as before.
-#
-# A service can set its own `portSource:` to override this default. A
-# service with no `portEnv` is never touched either way.
-portSource: chart
-# Global autoscaling master switch. It is checked FIRST; a service's own
-# `autoscaling.enabled` (in services[] below) is only looked at if this is on.
-#
-#   enabled: true             The global switch is "on" and steps aside:
-#                              each service's own autoscaling.enabled decides.
-#                                service true  -> that service gets an HPA
-#                                service false -> that service gets no HPA
-#   enabled: false  (default)  The global switch is "off" and wins over every
-#                              service: NO HPA is rendered for ANY service,
-#                              even one with its own autoscaling.enabled: true.
-#                              The per-service settings are kept, just ignored.
-#
-#   global   service   result
-#   true     true      HPA created
-#   true     false     no HPA
-#   false    true      no HPA   (global wins)
-#   false    false     no HPA
-#
-# Use `false` in a tenant values file to turn autoscaling off for the whole
-# tenant without editing services[]. With no HPA, each Deployment runs at its
-# own `replicas`. Existing HPAs are removed on sync only if Argo CD pruning is
-# enabled; otherwise they stay and keep controlling the replica count.
-autoscaling:
-  enabled: false
-# Autoscaling (per service, `autoscaling:` below) scales on CPU by default.
-# Each metric is optional and rendered only if its target is set: add
-# `targetMemoryUtilizationPercentage: <n>` to a service to also scale on
-# memory (the higher of the two replica counts wins). Memory is off by
-# default because most apps hold memory after load, so it rarely scales
-# back down. At least one target must be set when autoscaling.enabled.
-services:
-  - name: qraie-redis-shared
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: redis
-      tag: '7'
-      pullPolicy: IfNotPresent
-    replicas: 1
-    ports:
-    - containerPort: 6379
-    # Every other service that talks to this instance sends REDIS_PASSWORD —
-    # the real docker-compose enforces it via `redis-server --requirepass`,
-    # which the chart never carried over (this Deployment ran with no auth
-    # at all). command uses the Kubernetes $(VAR) env-substitution syntax,
-    # so REDIS_PASSWORD below must come from the same secret every client
-    # already reads, not a separately-managed value.
-    command:
-    - redis-server
-    - --requirepass
-    - $(REDIS_PASSWORD)
-    env: {}
-    # Health checks translated from the docker-compose healthcheck of the same
-    # app. Optional `probes:` takes raw Kubernetes probe specs under
-    # startupProbe / readinessProbe / livenessProbe. Readiness (and startup)
-    # only: a failing check stops traffic to the pod but does not restart it.
-    probes:
-      readinessProbe:
-        exec:
-          command:
-          - sh
-          - -c
-          - redis-cli -a "$REDIS_PASSWORD" --no-auth-warning ping | grep -q PONG
-        periodSeconds: 10
-        timeoutSeconds: 5
-        failureThreshold: 5
-    ingressPath: null
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: false
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: qraie-redis-shared-data
-      mountPath: /data
-      readOnly: false
+    accessMode: ReadWriteMany
+    storageClass: ""
 
-## qraie Redis
-      
-  - name: qraie-redis
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: false       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: redislabs/redisgears
-      tag: 1.2.5
-      pullPolicy: IfNotPresent
-    replicas: 1
-    ports:
-    - containerPort: 6379
-    env: {}
-    ingressPath: null
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: false
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: qraie-redis-data
-      mountPath: /data
-      readOnly: false
-
-## bridge-cp-conductor
-
-  - name: bridge-cp-conductor
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/bridge-cp-conductor
-      tag: 'latest'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 8461
-    env: {}
-    # Env vars whose value is looked up from ANOTHER service in this chart
-    # (its in-cluster Service name for `host`, its first container port for
-    # `port`) -- no Vault entry needed. Rendered under `env:`, which wins
-    # over the envFrom secrets, so this overrides any REDIS_HOST/REDIS_PORT
-    # coming from service-common. The referenced service must exist and be
-    # enabled, otherwise the render fails.
-    serviceRefEnv:
-      REDIS_HOST:
-        service: bridge-cp-conductor-redis
-        field: host
-      REDIS_PORT:
-        service: bridge-cp-conductor-redis
-        field: port
-    portEnv:
-    - API_PORT
-    ingressPath: /controlopsv2/api/
-    ingressRewriteTo: "/"
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: bridge-cp-redis-dispatcher
-      mountPath: /opt/bridge-cp-redis/dispatcher
-      readOnly: false
-    - type: pvc
-      name: bridge-cp-wtl-sr-instances
-      mountPath: /opt/bridge-cp-wtl/sr-instances
-      readOnly: false
-    - type: pvc
-      name: bridge-cp-redis-data
-      mountPath: /data
-      readOnly: false      
-    # /var/run/docker.sock hostPath mount removed here — grants de-facto
-    # root on the node with no safe Kubernetes analog. Unlike erep-server,
-    # bridge-cp-conductor has no on-demand Kubernetes-API replacement wired
-    # up (nothing here observed it actually spawning sibling containers at
-    # request time) — it still shares the tenant ServiceAccount (see
-    # templates/rbac.yaml) if that need shows up later.
-    # Was a hostPath /vault/secrets (empty on k8s). A Secret can't be mounted under a read-only
-    # hostPath, so the tenant files (tenantFiles above) are mounted directly instead.
-    - type: tenantFiles
-      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
-      readOnly: true
-  - name: bridge-cp-conductor-redis
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/bridge-cp-redis
-      tag: 'stg'
-      pullPolicy: IfNotPresent
-    replicas: 1
-    ports:
-    - containerPort: 6379
-    env: {}
-    # Health checks translated from the docker-compose healthcheck of the same
-    # app. Optional `probes:` takes raw Kubernetes probe specs under
-    # startupProbe / readinessProbe / livenessProbe. Readiness (and startup)
-    # only: a failing check stops traffic to the pod but does not restart it.
-    probes:
-      startupProbe:        # compose start_period: 15s
-        exec:
-          command: [redis-cli, -p, "6379", ping]
-        periodSeconds: 5
-        failureThreshold: 3
-      readinessProbe:
-        exec:
-          command: [redis-cli, -p, "6379", ping]
-        periodSeconds: 10
-        timeoutSeconds: 5
-        failureThreshold: 5
-    ingressPath: null
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: false
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: bridge-cp-wtl-sr-instances
-      mountPath: /opt/bridge-cp-wtl/sr-instances
-      readOnly: false
-    - type: pvc
-      name: bridge-cp-redis-data
-      mountPath: /data
-      readOnly: false
-    - type: pvc
-      name: bridge-cp-redis-dispatcher
-      mountPath: /opt/bridge-cp-redis/dispatcher
-      readOnly: false
-
-##Bridge
-      
-  - name: bridge
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/acetaxi-bridge
-      tag: 'prototype'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 16004
-    env: {}
-    # Reference example (see templates/deployment.yaml): NODE_ENV isn't
-    # actually sensitive, so it's sourced straight from this file instead
-    # of Vault -- change it here via a normal PR, no Vault CLI needed.
-    plainEnv:
-      NODE_ENV: development
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: tenantFiles
-      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
-      readOnly: true
-
-## controlops-server
-      
-  - name: controlops-server
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/controlops_server
-      tag: 'prototype'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 16006
-    env: {}
-    portEnv:
-    - API_PORT
-    ingressPath: /controlops/api/
-    ingressRewriteTo: "/"
-    # TranOps login/token endpoints, served by the controlops server under /tranops/api/.
-    # The same three routes the compose setup had (nginx vhost.d: /tranops/api/controlops/,
-    # /auth/, /.well-known/ -> controlops-server /api/<same>/): the /tranops prefix is
-    # stripped, the rest is kept. Longer than tranops-backend's /tranops/api, so they win;
-    # every other /tranops/api/... path still goes to tranops-backend.
-    ingressExtraPaths:
-    - '/tranops(/)(api/(controlops|auth|\.well-known)(/.*)?$)'
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-
-# erep-server    
-  - name: erep-server
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/erep-server
-      tag: 'stg'
-      # Always: 'stg' is a mutable tag that is re-pushed, so a node that already
-      # cached an older build would otherwise keep running it.
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 16008
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /galaxy/erepapi/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: erep-generated
-      mountPath: /app/generated-ereps
-      readOnly: false
-    # Same PVC at a second path: erep-server creates /generated-ereps at boot and
-    # crashes (EACCES) if it can't write there. The volume is declared once and
-    # mounted at both paths.
-    - type: pvc
-      name: erep-generated
-      mountPath: /generated-ereps
-      readOnly: false
-    - type: pvc
-      name: erep-logs
-      mountPath: /app/logs
-      readOnly: false
-    # /var/run/docker.sock hostPath mount removed here — replaced by the
-    # erep-pod-template ConfigMap below (see templates/erep-pod-configmap.yaml
-    # and templates/rbac.yaml's "create" verb). erep-server reads the
-    # mounted erep-pod.yaml and creates one-off erep Pods via the Kubernetes
-    # API instead of talking to Docker directly.
-    - type: configMap
-      name: erep-pod-template
-      mountPath: /etc/erep-pod-template
-      readOnly: true
-
-## qraie-api-gateway
-      
-  - name: qraie-api-gateway
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/qraie-api-gateway-v4-stg
-      tag: 'stg-hbssv'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 16010
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /workplace/api/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: qraie-attachments
-      mountPath: /src/attachment/
-      readOnly: false
-    - type: pvc
-      name: qraie-attachments
-      mountPath: /src/app/attachment
-      readOnly: false
-    - type: pvc
-      name: qraie-attachments
-      mountPath: /src/app/uploads
-      readOnly: false
-  - name: microservice-qraie
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/qraiebot-microservice-v4-stg
-      tag: 'stg-hbssv'
-      pullPolicy: Always
-    replicas: 1
-    # The app listens on 4000 (its MS_PORT in bridgeMetaInfo), not 80; there is
-    # no portEnv here, so the chart cannot change it.
-    ports:
-    - containerPort: 4000
-    env: {}
-    ingressPath: null
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: qraie-attachments
-      mountPath: /src/attachment/
-      readOnly: false
-    - type: pvc
-      name: qraie-attachments
-      mountPath: /src/app/uploads
-      readOnly: false
-
-## qraie-ui
-      
-  - name: qraie-ui
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/qraie-ui-hbss-v4-stg
-      tag: 'stg-hbssv'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 30180
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /workplace/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-  - name: admin-panel
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/qraie-admin-panel
-      tag: 'bridge'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 30182
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /workplace/admin-portal/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## wfm-api-gateway
-    
-  - name: wfm-api-gateway
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/fabreq_gateway
-      tag: 'wfm-amrtr'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 16018
-    env: {}
-    portEnv:
-    - PORT
-    - SERVER_PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    # Not sensitive, so set here instead of Vault. Listen on all interfaces
-    # so the Service can reach the pod.
-    plainEnv:
-      SERVER_HOST: 0.0.0.0
-    ingressPath: /organization/wfm/api/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-  - name: wfm-ui
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/wfm-ui
-      tag: 'wfm-acetaxi'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 30188
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /organization/wfm/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## wfm-microservice
-    
-  - name: wfm-microservice
-    enabled: true
-    # Reads TENANT_IDS, not TENANT_ID: leave the common TENANT_ID out and set
-    # TENANT_IDS to the same tenant ID instead.
-    omitCommonEnv: [TENANT_ID]
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/fabreq-microservice
-      tag: 'wfm-amrtr'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 9001
-    env: {}
-    portEnv:
-    - SERVER_PORT
-    ingressPath: null
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    plainEnv:
-      TENANT_IDS: "{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-  - name: mcp-server
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/mcp_server
-      tag: 'stg-acetaxi'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 10011
-    env: {}
-    # Health checks translated from the docker-compose healthcheck of the same
-    # app. Optional `probes:` takes raw Kubernetes probe specs under
-    # startupProbe / readinessProbe / livenessProbe. Readiness (and startup)
-    # only: a failing check stops traffic to the pod but does not restart it.
-    probes:
-      startupProbe:        # compose start_period: 30s
-        httpGet:
-          path: /health
-          port: 10011
-        periodSeconds: 5
-        failureThreshold: 6
-      readinessProbe:
-        httpGet:
-          path: /health
-          port: 10011
-        periodSeconds: 10
-        timeoutSeconds: 10
-        failureThreshold: 5
-    portEnv:
-    - PORT
-    - MCP_SERVER_PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: null
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-  - name: mcp-client
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/mcp_client
-      tag: 'stg-acetaxi'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 30192
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /galaxy/slmapi/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-  - name: tranops-ui
-    # Off by default: the TranOps UI is now served by the Bridge frontend under /tranops
-    # (the compose nginx sends /tranops to bridge), so this separate UI has no route.
-    # Set enabled: true and an ingressPath again only to run the old standalone UI.
-    enabled: false
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/tranops-ui
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 30194
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: null
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## tranops-backend
-    
-  - name: tranops-backend
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/tranops-backend
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 16030
-    env: {}
-    # Env var(s) the app reads for its listen port; each is set to the first
-    # containerPort above (see templates/deployment.yaml), overriding any
-    # value (or empty string) from the Vault secrets.
-    portEnv:
-    - API_PORT
-    ingressPath: /tranops/api
-    ingressRewriteTo: "/api"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: tenantFiles
-      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
-      readOnly: true
-
-##iot-broker-data
-    
-  - name: iot-broker-data
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: nginx
-      tag: 'latest'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 3001
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /iot-broker/api/data/
-    ingressRewriteTo: "/api/data/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## iot-broker-config
-    
-  - name: iot-broker-config
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: nginx
-      tag: 'latest'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 3002
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /iot-broker/api/config/
-    ingressRewriteTo: "/api/config/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## iot-broker-broker
-    
-  - name: iot-broker-broker
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/iot-broker-broker-service
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 3003
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /iot-broker/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## iot-broker-admin
-    
-  - name: iot-broker-admin
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/iot-broker-admin-panel
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 80
-    env: {}
-    ingressPath: /iot-broker/admin/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## iot-broker-web
-    
-  - name: iot-broker-web
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/iot-broker-web-portal
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 80
-    env: {}
-    ingressPath: null
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## iot-broker-loconav-vision
-    
-  - name: iot-broker-loconav-vision
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: nginx
-      tag: 'latest'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 3040
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /vision
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## enrollment-api
-    
-  - name: enrollment-api
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/iot-vlm
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 3003
-    env: {}
-    # Health checks translated from the docker-compose healthcheck of the same
-    # app. Optional `probes:` takes raw Kubernetes probe specs under
-    # startupProbe / readinessProbe / livenessProbe. Readiness (and startup)
-    # only: a failing check stops traffic to the pod but does not restart it.
-    # `port` must be the port the app really listens on (its PORT env, 28055
-    # in compose); this chart's containerPort for it is 3003.
-    probes:
-      readinessProbe:
-        httpGet:
-          path: /health
-          port: 3003
-        periodSeconds: 30
-        timeoutSeconds: 10
-        failureThreshold: 3
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /enrollment/
-    ingressRewriteTo: "/"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-      # enrollment-api also uses qraie-redis (not the shared Redis), by full URL.
-      REDIS_URL:
-        service: qraie-redis
-        field: url
-        scheme: redis
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: iot-vlm-deepface
-      mountPath: /root/.deepface
-      readOnly: false
-    - type: pvc
-      name: iot-vlm-db
-      mountPath: /app/db
-      readOnly: false
-
-## acl-server
-      
-  - name: acl-server
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/acl-server
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 28077
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /acl_server/api
-    ingressRewriteTo: "/api"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: tenantFiles
-      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
-      readOnly: true
-
-## prism-ui
-    
-  - name: prism-ui
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/prism-ui
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 28080
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /prism-ui
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## prism-backend
-    
-  - name: prism-backend
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/prism-backend
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 28078
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /prism/api
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: tenantFiles
-      mountPath: "/vault/secrets/tenants/{{ .Values.tenant.loginId | default .Values.tenant.name | upper }}"
-      readOnly: true
-    - type: pvc
-      name: prism-videos
-      mountPath: /data/prism-videos
-      readOnly: false
-
-## prism-scanner
-      
-  - name: prism-scanner
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/prism-scanner
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 28079
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /prism-scanner
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence: []
-
-## voxflow
-    
-  - name: voxflow
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/voxflow
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 30524
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /voxflow
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: pvc
-      name: voxflow-agents
-      mountPath: /app/agents
-      readOnly: false
-    - type: pvc
-      name: voxflow-mcp
-      mountPath: /app/mcp
-      readOnly: false
-    - type: hostPath
-      path: /vault/secrets
-      mountPath: /vault/secrets
-      readOnly: true
-
-## scheduler-agent
-      
-  - name: scheduler-agent
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: iad.ocir.io/hbssoc/schedular-agent
-      tag: 'stg'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 4200
-    env: {}
-    portEnv:
-    - PORT
-    - VIRTUAL_PORT
-    - API_PORT
-    ingressPath: /scheduler-agent/api
-    ingressRewriteTo: "/api"
-    # Shared Redis (qraie-redis-shared): host and port come from the chart,
-    # not Vault. Only REDIS_PASSWORD stays in Vault (service-common).
-    serviceRefEnv:
-      REDIS_HOST:
-        service: qraie-redis-shared
-        field: host
-      REDIS_PORT:
-        service: qraie-redis-shared
-        field: port
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: true
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: hostPath
-      path: /vault/secrets
-      mountPath: /vault/secrets
-      readOnly: true
-
-# radicale
-      
-  - name: radicale
-    enabled: true
-    # Which secret layers this service receives via envFrom (see the
-    # secrets section at the top). Each is on unless set to false here.
-    secrets:
-      tenantCommon: true    # layer 1 (tenantcommonSecrets)
-      serviceCommon: true   # layer 2 (servicecommonSecrets)
-      service: true       # layer 3: this service's own secret (serviceSecrets)
-    image:
-      repository: tomsquest/docker-radicale
-      tag: '3.3.3.0'
-      pullPolicy: Always
-    replicas: 1
-    ports:
-    - containerPort: 5232
-    env: {}
-    ingressPath: null
-    resources:
-      requests:
-        cpu: 100m
-        memory: 128Mi
-      limits:
-        cpu: '1'
-        memory: 1Gi
-    autoscaling:
-      enabled: false
-      minReplicas: 1
-      maxReplicas: 3
-      targetCPUUtilizationPercentage: 70
-    persistence:
-    - type: configMap
-      name: radicale-config
-      mountPath: /config/config
-      subPath: config
-      readOnly: true
-    - type: configMap
-      name: radicale-rights
-      mountPath: /config/rights
-      subPath: rights
-      readOnly: true
-    - type: pvc
-      name: radicale-data
-      mountPath: /data
-      readOnly: false
-    - type: hostPath
-      path: /vault/secrets
-      mountPath: /vault/secrets
-      readOnly: true
+# ---------------------------------------------------------------------
+# Prometheus (internal only; livekit-api proxies /prometheus/)
+# ---------------------------------------------------------------------
+prometheus:
+  enabled: true
+  image:
+    repository: prom/prometheus
+    tag: latest
+    pullPolicy: IfNotPresent
+  port: 9090
+  retention: 15d
+  externalUrl: /prometheus/
+  scrapeInterval: 15s
+  extraScrapeConfigs: []
+  persistence:
+    size: 20Gi
+    storageClass: ""
+  resources:
+    requests: {cpu: 200m, memory: 512Mi}
+    limits: {memory: 2Gi}

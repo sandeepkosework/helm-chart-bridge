@@ -1,0 +1,60 @@
+{{- if .Values.sip.enabled }}
+{{- $c := .Values.sip }}
+{{- $name := "livekit-sip" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  replicas: 1
+  strategy:
+    type: Recreate
+  selector:
+    matchLabels:
+      {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
+      annotations:
+        checksum/config: {{ include (print $.Template.BasePath "/secret-configs.yaml") $ | sha256sum }}
+    spec:
+      {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
+      {{- include "lk.hostNetwork" $c | nindent 6 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "lk.image" $c.image }}
+          imagePullPolicy: {{ $c.image.pullPolicy }}
+          env:
+            - {name: SIP_CONFIG_FILE, value: /sip/config.yaml}
+          ports:
+            - {name: sip-udp, containerPort: {{ $c.sipPort }}, protocol: UDP}
+            - {name: sip-tcp, containerPort: {{ $c.sipPort }}, protocol: TCP}
+            - {name: metrics, containerPort: {{ $c.prometheusPort }}, protocol: TCP}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - {name: config, mountPath: /sip, readOnly: true}
+      volumes:
+        - name: config
+          secret:
+            secretName: livekit-configs
+            items:
+              - {key: sip.yaml, path: config.yaml}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  selector:
+    {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 4 }}
+  ports:
+    - {name: sip-udp, port: {{ $c.sipPort }}, targetPort: sip-udp, protocol: UDP}
+    - {name: sip-tcp, port: {{ $c.sipPort }}, targetPort: sip-tcp, protocol: TCP}
+    - {name: metrics, port: {{ $c.prometheusPort }}, targetPort: metrics}
+{{- end }}

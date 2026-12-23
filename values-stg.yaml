@@ -1,0 +1,32 @@
+# Staging overrides (non-secret). Use with:
+#   helm upgrade --install livekit ./livekit-stack -n livekit-stg \
+#     -f values-stg.yaml -f secrets.stg.yaml
+global:
+  imagePullSecrets:
+    - name: ocir-pull-secret
+  # pin hostNetwork pods (livekit-server, sip, coturn) to the node whose
+  # public IP is 50.250.39.163 - label it first:
+  #   kubectl label node <node> livekit/media=true
+  nodeSelector:
+    livekit/media: "true"
+
+domains:
+  livekit: livekitstg-b.qraie.ai
+  api: livekitstg.qraie.ai
+
+ingress:
+  className: nginx
+  tls:
+    secretName: qraie-ai-tls
+
+livekitServer:
+  rtc:
+    nodeIP: 50.250.39.163
+
+coturn:
+  relayIP: 192.168.85.34
+  externalIP: 50.250.39.163/192.168.85.34
+
+app:
+  vault:
+    mode: hostPath   # same as compose; switch to "injector" if Vault Agent Injector is available

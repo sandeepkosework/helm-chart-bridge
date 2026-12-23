@@ -1,0 +1,65 @@
+{{- if .Values.livekitAgent.enabled }}
+{{- $c := .Values.livekitAgent }}
+{{- $name := "livekit-agent" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  replicas: {{ $c.replicas }}
+  selector:
+    matchLabels:
+      {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
+      annotations:
+        {{- include "lk.app.podAnnotations" $ | nindent 8 }}
+    spec:
+      {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
+      {{- if $.Values.livekitApi.enabled }}
+      # compose: depends_on livekit-api (service_healthy)
+      initContainers:
+        - name: wait-for-api
+          image: busybox:1.36
+          command: ["sh", "-c", "until wget -q -T 2 -O /dev/null http://livekit-api:{{ $.Values.livekitApi.port }}/health; do echo waiting for livekit-api; sleep 3; done"]
+      {{- end }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "lk.image" $.Values.app.image }}
+          imagePullPolicy: {{ $.Values.app.image.pullPolicy }}
+          args: ["agent"]
+          envFrom:
+            - secretRef: {name: {{ include "lk.appEnvSecret" $ }}}
+          env:
+            - {name: SKIP_EGRESS, value: {{ $c.skipEgress | quote }}}
+            - {name: PROMETHEUS_PORT, value: {{ $c.prometheusPort | quote }}}
+            - {name: PROMETHEUS_MULTIPROC_DIR, value: /tmp/prometheus_multiproc}
+            {{- include "lk.app.env" (dict "root" $ "c" $c "container" $name) | nindent 12 }}
+          ports:
+            - {name: metrics, containerPort: {{ $c.prometheusPort }}}
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            - {name: prom-multiproc, mountPath: /tmp/prometheus_multiproc}
+            {{- include "lk.app.volumeMounts" $ | nindent 12 }}
+      volumes:
+        - name: prom-multiproc
+          emptyDir: {}
+        {{- include "lk.app.volumes" $ | nindent 8 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  selector:
+    {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 4 }}
+  ports:
+    - {name: metrics, port: {{ $c.prometheusPort }}, targetPort: metrics}
+{{- end }}

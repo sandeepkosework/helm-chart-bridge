@@ -1,0 +1,65 @@
+{{- if .Values.livekitApi.enabled }}
+{{- $c := .Values.livekitApi }}
+{{- $name := "livekit-api" }}
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  replicas: {{ $c.replicas }}
+  selector:
+    matchLabels:
+      {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 6 }}
+  template:
+    metadata:
+      labels:
+        {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
+      annotations:
+        {{- include "lk.app.podAnnotations" $ | nindent 8 }}
+    spec:
+      {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
+      containers:
+        - name: {{ $name }}
+          image: {{ include "lk.image" $.Values.app.image }}
+          imagePullPolicy: {{ $.Values.app.image.pullPolicy }}
+          args: ["api"]
+          envFrom:
+            - secretRef: {name: {{ include "lk.appEnvSecret" $ }}}
+          env:
+            - {name: HOST, value: "0.0.0.0"}
+            - {name: PORT, value: {{ $c.port | quote }}}
+            - {name: LIVEKIT_PUBLIC_URL, value: {{ printf "wss://%s" $.Values.domains.livekit | quote }}}
+            {{- include "lk.app.env" (dict "root" $ "c" $c "container" $name) | nindent 12 }}
+          ports:
+            - {name: http, containerPort: {{ $c.port }}}
+          readinessProbe:
+            httpGet: {path: /health, port: http}
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: {path: /health, port: http}
+            initialDelaySeconds: 30
+            periodSeconds: 20
+            timeoutSeconds: 3
+            failureThreshold: 6
+          resources:
+            {{- toYaml $c.resources | nindent 12 }}
+          volumeMounts:
+            {{- include "lk.app.volumeMounts" $ | nindent 12 }}
+      volumes:
+        {{- include "lk.app.volumes" $ | nindent 8 }}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: {{ $name }}
+  labels:
+    {{- include "lk.labels" (dict "root" $ "name" $name) | nindent 4 }}
+spec:
+  selector:
+    {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 4 }}
+  ports:
+    - {name: http, port: {{ $c.port }}, targetPort: http}
+{{- end }}
