@@ -17,10 +17,10 @@ domains:
   api: livekita-api.qraie.ai        # https:// -> livekit-api
 
 ingress:
-  className: nginx                  # the same ingress-nginx / MetalLB (.207) the bridge tenants use
+  className: stg-spoke-nginx        # this cluster's IngressClass (kubectl get ingressclass): the controller behind MetalLB .207
   tls:
     enabled: true
-    secretName: qraie-ai-tls        # copy of the existing certificate secret (name in this namespace)
+    secretName: wildcard-tls        # copy of ingress-nginx/wildcard-tls (also used by coturn for TURN over TLS)
 
 # Created by hand: LIVEKIT_API_KEY, LIVEKIT_API_SECRET, TURN_USERNAME, TURN_PASSWORD
 credentials:
