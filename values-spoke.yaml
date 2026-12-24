@@ -13,8 +13,8 @@ global:
     kubernetes.io/hostname: stg-spoke-worker-01
 
 domains:
-  livekit: livekita.qraie.ai        # wss:// signalling -> livekit-server
-  api: livekita-api.qraie.ai        # https:// -> livekit-api
+  livekit: livekit.qraie.ai         # wss:// signalling -> livekit-server
+  api: livekit-api.qraie.ai         # https:// -> livekit-api
 
 ingress:
   className: stg-spoke-nginx        # this cluster's IngressClass (kubectl get ingressclass): the controller behind MetalLB .207
@@ -39,8 +39,8 @@ livekitServer:
     - host: 192.168.85.204
       port: 3478
       protocol: udp
-    # TURN over TLS needs a hostname that matches the certificate, e.g. livekita-turn.qraie.ai -> node:
-    # - host: livekita-turn.qraie.ai
+    # TURN over TLS needs a hostname that matches the certificate, e.g. livekit-turn.qraie.ai -> node:
+    # - host: livekit-turn.qraie.ai
     #   port: 5349
     #   protocol: tls
 
