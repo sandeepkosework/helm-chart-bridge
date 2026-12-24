@@ -24,6 +24,9 @@ app.kubernetes.io/instance: {{ .root.Release.Name }}
 
 {{/* Common pod spec fields. Call with (dict "root" $ "c" <component values>) */}}
 {{- define "lk.podCommon" -}}
+{{- /* Kubernetes would inject <SERVICE>_PORT=tcp://... for every Service in the namespace (PROMETHEUS_PORT,
+       REDIS_PORT, ...). Those collide with the apps' own env vars, so switch the injection off. */ -}}
+enableServiceLinks: false
 {{- with .root.Values.global.imagePullSecrets }}
 imagePullSecrets:
   {{- toYaml . | nindent 2 }}

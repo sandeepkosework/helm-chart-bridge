@@ -27,6 +27,8 @@ credentials:
   existingSecret: livekit-credentials
 
 livekitServer:
+  resources:
+    requests: {cpu: 250m}   # the worker already has most of its CPU requested (88%); requests only affect scheduling
   rtc:
     nodeIP: ""                      # "" = advertise the node's own IP (LAN / VPN). Public IP goes here later
     useExternalIP: false
@@ -43,9 +45,13 @@ livekitServer:
     #   protocol: tls
 
 sip:
+  resources:
+    requests: {cpu: 100m}
   useExternalIP: false              # LAN first; set true (or add a public address) for outside callers
 
 coturn:
+  resources:
+    requests: {cpu: 50m}
   relayIP: ""                       # "" = the node's own IP
   externalIP: ""                    # later, for outside callers: "<public IP>/<node IP>"
 
@@ -74,3 +80,15 @@ redis:
 prometheus:
   persistence:
     size: 5Gi
+
+egress:
+  resources:
+    requests: {cpu: 250m}
+
+livekitApi:
+  resources:
+    requests: {cpu: 100m}
+
+livekitAgent:
+  resources:
+    requests: {cpu: 500m}
