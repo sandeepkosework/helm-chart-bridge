@@ -30,13 +30,17 @@ livekitServer:
   rtc:
     nodeIP: ""                      # "" = advertise the node's own IP (LAN / VPN). Public IP goes here later
     useExternalIP: false
+  # The address browsers use to reach TURN. TURN runs on the NODE (hostNetwork), not behind the ingress,
+  # so it must NOT be livekita.qraie.ai (that name points at the ingress address). LAN/VPN test: the
+  # node IP. For outside callers use a name that resolves to the public IP forwarded to the node.
   turnServers:
-    - host: livekita.qraie.ai
+    - host: 192.168.85.204
       port: 3478
       protocol: udp
-    - host: livekita.qraie.ai
-      port: 5349
-      protocol: tls
+    # TURN over TLS needs a hostname that matches the certificate, e.g. livekita-turn.qraie.ai -> node:
+    # - host: livekita-turn.qraie.ai
+    #   port: 5349
+    #   protocol: tls
 
 sip:
   useExternalIP: false              # LAN first; set true (or add a public address) for outside callers
