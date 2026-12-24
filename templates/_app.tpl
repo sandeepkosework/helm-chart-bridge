@@ -11,9 +11,9 @@
 - {name: TWILIO_PHONE_NUMBERS, value: {{ .c.twilioPhoneNumbers | quote }}}
 {{- if .root.Values.app.injectLivekitKeys }}
 - name: LIVEKIT_API_KEY
-  valueFrom: {secretKeyRef: {name: livekit-configs, key: LIVEKIT_API_KEY}}
+  valueFrom: {secretKeyRef: {name: {{ include "lk.credSecret" .root }}, key: LIVEKIT_API_KEY}}
 - name: LIVEKIT_API_SECRET
-  valueFrom: {secretKeyRef: {name: livekit-configs, key: LIVEKIT_API_SECRET}}
+  valueFrom: {secretKeyRef: {name: {{ include "lk.credSecret" .root }}, key: LIVEKIT_API_SECRET}}
 {{- end }}
 {{- with .c.extraEnv }}
 {{ toYaml . }}
@@ -27,7 +27,7 @@
 {{- if .Values.persistence.recordings.enabled }}
 - {name: recordings, mountPath: /app/recordings}
 {{- end }}
-{{- if eq .Values.app.vault.mode "hostPath" }}
+{{- if or (eq .Values.app.vault.mode "hostPath") (eq .Values.app.vault.mode "secret") }}
 - {name: vault-secrets, mountPath: /vault/secrets, readOnly: true}
 {{- end }}
 {{- end }}
@@ -48,13 +48,17 @@
   hostPath:
     path: {{ .Values.app.vault.hostPath }}
     type: Directory
+{{- else if eq .Values.app.vault.mode "secret" }}
+- name: vault-secrets
+  secret:
+    secretName: {{ .Values.app.vault.secretName }}
 {{- end }}
 {{- end }}
 
 {{- define "lk.app.podAnnotations" -}}
 checksum/app-env: {{ include (print .Template.BasePath "/secret-app-env.yaml") . | sha256sum }}
-checksum/config: {{ include (print .Template.BasePath "/secret-configs.yaml") . | sha256sum }}
-{{- if eq .Values.app.vault.mode "injector" }}
+checksum/config: {{ include (print .Template.BasePath "/configmap-configs.yaml") . | sha256sum }}
+{{- if and (eq .Values.app.vault.mode "injector") .Values.app.vault.injectorAnnotations }}
 {{ toYaml .Values.app.vault.injectorAnnotations }}
 {{- end }}
 {{- end }}

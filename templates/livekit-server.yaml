@@ -19,15 +19,24 @@ spec:
       labels:
         {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/secret-configs.yaml") $ | sha256sum }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap-configs.yaml") $ | sha256sum }}
     spec:
       {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
       {{- include "lk.hostNetwork" $c | nindent 6 }}
+      initContainers:
+        {{- include "lk.renderInit" (dict "root" $ "src" "livekit.yaml" "dest" "livekit.yaml") | nindent 8 }}
       containers:
         - name: {{ $name }}
           image: {{ include "lk.image" $c.image }}
           imagePullPolicy: {{ $c.image.pullPolicy }}
+          {{- if $c.rtc.nodeIP }}
           args: ["--config", "/etc/livekit/livekit.yaml"]
+          {{- else }}
+          # no rtc.nodeIP set: advertise the IP of the node this pod runs on
+          args: ["--config", "/etc/livekit/livekit.yaml", "--node-ip=$(HOST_IP)"]
+          env:
+            {{- include "lk.hostIPEnv" . | nindent 12 }}
+          {{- end }}
           ports:
             - {name: http, containerPort: {{ $c.port }}, protocol: TCP}
             - {name: rtc-tcp, containerPort: {{ $c.rtc.tcpPort }}, protocol: TCP}
@@ -44,11 +53,13 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /etc/livekit, readOnly: true}
       volumes:
-        - name: config
-          secret:
-            secretName: livekit-configs
+        - name: config-tpl
+          configMap:
+            name: livekit-config-templates
             items:
               - {key: livekit.yaml, path: livekit.yaml}
+        - name: config
+          emptyDir: {medium: Memory}   # rendered config holds the API secret: keep it off disk
 ---
 apiVersion: v1
 kind: Service

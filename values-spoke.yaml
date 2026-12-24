@@ -1,0 +1,72 @@
+# Overrides for the spoke cluster (manual `helm upgrade --install`, no Argo CD).
+# No secret value is in this file: secrets live in two Kubernetes Secrets you create yourself
+# (see README, "Install on the spoke cluster").
+#
+#   helm upgrade --install livekit . -n livekit-stg -f values-spoke.yaml
+
+global:
+  imagePullSecrets:
+    - name: ocir-regcred            # copy of the existing OCIR pull secret (check the name: kubectl get secret -A | grep -i ocir)
+  storageClass: longhorn            # check: kubectl get sc
+  # every pod on the spoke worker (.204); nothing is scheduled on the control-plane node
+  nodeSelector:
+    kubernetes.io/hostname: stg-spoke-worker-01
+
+domains:
+  livekit: livekita.qraie.ai        # wss:// signalling -> livekit-server
+  api: livekita-api.qraie.ai        # https:// -> livekit-api
+
+ingress:
+  className: nginx                  # the same ingress-nginx / MetalLB (.207) the bridge tenants use
+  tls:
+    enabled: true
+    secretName: qraie-ai-tls        # copy of the existing certificate secret (name in this namespace)
+
+# Created by hand: LIVEKIT_API_KEY, LIVEKIT_API_SECRET, TURN_USERNAME, TURN_PASSWORD
+credentials:
+  existingSecret: livekit-credentials
+
+livekitServer:
+  rtc:
+    nodeIP: ""                      # "" = advertise the node's own IP (LAN / VPN). Public IP goes here later
+    useExternalIP: false
+  turnServers:
+    - host: livekita.qraie.ai
+      port: 3478
+      protocol: udp
+    - host: livekita.qraie.ai
+      port: 5349
+      protocol: tls
+
+sip:
+  useExternalIP: false              # LAN first; set true (or add a public address) for outside callers
+
+coturn:
+  relayIP: ""                       # "" = the node's own IP
+  externalIP: ""                    # later, for outside callers: "<public IP>/<node IP>"
+
+app:
+  # Created by hand: the whole .env plus MONGO_URI, TWILIO_TERMINATION_USER, TWILIO_TERMINATION_PASS
+  existingEnvSecret: app-env
+  mongoDbName: agent_configs
+  vault:
+    mode: secret                    # /vault/secrets/*.json come from the Secret livekit-vault-files
+    secretName: livekit-vault-files
+
+# Longhorn, single node => ReadWriteOnce is enough (no NFS share manager). Small sizes: the
+# worker has little free Longhorn space.
+persistence:
+  recordings:
+    size: 10Gi
+    accessMode: ReadWriteOnce
+  transcripts:
+    size: 2Gi
+    accessMode: ReadWriteOnce
+
+redis:
+  persistence:
+    size: 1Gi
+
+prometheus:
+  persistence:
+    size: 5Gi

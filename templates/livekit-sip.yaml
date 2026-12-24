@@ -19,10 +19,12 @@ spec:
       labels:
         {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
       annotations:
-        checksum/config: {{ include (print $.Template.BasePath "/secret-configs.yaml") $ | sha256sum }}
+        checksum/config: {{ include (print $.Template.BasePath "/configmap-configs.yaml") $ | sha256sum }}
     spec:
       {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
       {{- include "lk.hostNetwork" $c | nindent 6 }}
+      initContainers:
+        {{- include "lk.renderInit" (dict "root" $ "src" "sip.yaml" "dest" "config.yaml") | nindent 8 }}
       containers:
         - name: {{ $name }}
           image: {{ include "lk.image" $c.image }}
@@ -38,11 +40,13 @@ spec:
           volumeMounts:
             - {name: config, mountPath: /sip, readOnly: true}
       volumes:
-        - name: config
-          secret:
-            secretName: livekit-configs
+        - name: config-tpl
+          configMap:
+            name: livekit-config-templates
             items:
-              - {key: sip.yaml, path: config.yaml}
+              - {key: sip.yaml, path: sip.yaml}
+        - name: config
+          emptyDir: {medium: Memory}
 ---
 apiVersion: v1
 kind: Service

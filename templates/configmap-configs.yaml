@@ -1,24 +1,23 @@
 {{- /*
-Rendered config files for livekit-server, egress and sip. Kept in a Secret
-(not a ConfigMap) because each one embeds the API secret / TURN password.
+Config TEMPLATES for livekit-server, egress and sip. They contain only @@TOKEN@@ placeholders for
+the credentials, never the values. Each pod has an init container ("render-config") that fills the
+placeholders from the credentials Secret (see lk.renderInit) into an in-memory volume.
+So this is a plain ConfigMap and the secrets stay in the Secret you create yourself.
 */ -}}
-{{- $apiKey := required "livekit.apiKey is required" .Values.livekit.apiKey -}}
-{{- $apiSecret := required "livekit.apiSecret is required (set it in your secrets values file)" .Values.livekit.apiSecret -}}
 apiVersion: v1
-kind: Secret
+kind: ConfigMap
 metadata:
-  name: livekit-configs
+  name: livekit-config-templates
   labels:
-    {{- include "lk.labels" (dict "root" $ "name" "livekit-configs") | nindent 4 }}
-type: Opaque
-stringData:
-  LIVEKIT_API_KEY: {{ $apiKey | quote }}
-  LIVEKIT_API_SECRET: {{ $apiSecret | quote }}
+    {{- include "lk.labels" (dict "root" $ "name" "livekit-config-templates") | nindent 4 }}
+data:
   {{- with .Values.livekitServer }}
   livekit.yaml: |
     port: {{ .port }}
     rtc:
+      {{- if .rtc.nodeIP }}
       node_ip: {{ .rtc.nodeIP | quote }}
+      {{- end }}
       use_external_ip: {{ .rtc.useExternalIP }}
       tcp_port: {{ .rtc.tcpPort }}
       port_range_start: {{ .rtc.portRangeStart }}
@@ -29,14 +28,14 @@ stringData:
         - host: {{ .host | quote }}
           port: {{ .port }}
           protocol: {{ .protocol }}
-          username: {{ $.Values.turn.username | quote }}
-          credential: {{ required "turn.password is required" $.Values.turn.password | quote }}
+          username: "@@TURN_USERNAME@@"
+          credential: "@@TURN_PASSWORD@@"
         {{- end }}
       {{- end }}
     redis:
       address: {{ include "lk.redisAddress" $ }}
     keys:
-      {{ $apiKey }}: {{ $apiSecret | quote }}
+      "@@LIVEKIT_API_KEY@@": "@@LIVEKIT_API_SECRET@@"
     logging:
       level: {{ .logLevel }}
     prometheus:
@@ -47,8 +46,8 @@ stringData:
   {{- end }}
   {{- with .Values.egress }}
   egress.yaml: |
-    api_key: {{ $apiKey | quote }}
-    api_secret: {{ $apiSecret | quote }}
+    api_key: "@@LIVEKIT_API_KEY@@"
+    api_secret: "@@LIVEKIT_API_SECRET@@"
     ws_url: {{ include "lk.livekitInternalUrl" $ | quote }}
     redis:
       address: {{ include "lk.redisAddress" $ }}
@@ -60,8 +59,8 @@ stringData:
   {{- end }}
   {{- with .Values.sip }}
   sip.yaml: |
-    api_key: {{ $apiKey | quote }}
-    api_secret: {{ $apiSecret | quote }}
+    api_key: "@@LIVEKIT_API_KEY@@"
+    api_secret: "@@LIVEKIT_API_SECRET@@"
     ws_url: {{ include "lk.livekitInternalUrl" $ | quote }}
     redis:
       address: {{ include "lk.redisAddress" $ }}

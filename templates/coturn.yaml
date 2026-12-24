@@ -18,8 +18,6 @@ spec:
     metadata:
       labels:
         {{- include "lk.selectorLabels" (dict "root" $ "name" $name) | nindent 8 }}
-      annotations:
-        checksum/turn: {{ include (print $.Template.BasePath "/secret-turn.yaml") $ | sha256sum }}
     spec:
       {{- include "lk.podCommon" (dict "root" $ "c" $c) | nindent 6 }}
       {{- include "lk.hostNetwork" $c | nindent 6 }}
@@ -28,20 +26,25 @@ spec:
           image: {{ include "lk.image" $c.image }}
           imagePullPolicy: {{ $c.image.pullPolicy }}
           env:
-            - name: TURN_USER
-              valueFrom:
-                secretKeyRef: {name: coturn-credentials, key: TURN_USER}
-          # $(TURN_USER) is expanded by Kubernetes, so the password never sits in the pod spec
+            {{- include "lk.credEnv" (dict "root" $ "keys" (list "TURN_USERNAME" "TURN_PASSWORD")) | nindent 12 }}
+            {{- include "lk.hostIPEnv" . | nindent 12 }}
+          # $(TURN_USERNAME)/$(TURN_PASSWORD)/$(HOST_IP) are expanded by Kubernetes, so the password never sits in the pod spec
           args:
             - -n
             - --log-file=stdout
             - --fingerprint
             - --lt-cred-mech
             - --realm={{ $.Values.turn.realm }}
-            - --user=$(TURN_USER)
+            - --user=$(TURN_USERNAME):$(TURN_PASSWORD)
             - --listening-ip=0.0.0.0
+            {{- if $c.relayIP }}
             - --relay-ip={{ $c.relayIP }}
+            {{- else }}
+            - --relay-ip=$(HOST_IP)
+            {{- end }}
+            {{- if $c.externalIP }}
             - --external-ip={{ $c.externalIP }}
+            {{- end }}
             - --listening-port={{ $c.listeningPort }}
             - --tls-listening-port={{ $c.tlsListeningPort }}
             - --cert=/certs/tls.crt

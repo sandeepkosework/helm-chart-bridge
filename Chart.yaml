@@ -2,7 +2,7 @@ apiVersion: v2
 name: livekit-stack
 description: LiveKit voice-agent stack (livekit-server, egress, SIP, coturn, redis, API, agent, prometheus) ported from docker-compose
 type: application
-version: 0.2.0
+version: 0.3.0
 appVersion: "stg"
 keywords:
   - livekit

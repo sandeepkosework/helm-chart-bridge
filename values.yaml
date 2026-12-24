@@ -30,15 +30,30 @@ ingress:
       enabled: false
       clusterIssuer: letsencrypt-prod
 
-# Shared LiveKit API credentials (server, egress, sip, api, agent)
+# Credentials come from ONE Secret with the keys LIVEKIT_API_KEY, LIVEKIT_API_SECRET,
+# TURN_USERNAME and TURN_PASSWORD. Create it yourself and name it here:
+#   credentials.existingSecret: livekit-credentials
+# The pods read it as env; the config files of server/egress/sip are filled from it by an init
+# container, so no secret value ever sits in the chart or in a ConfigMap.
+# Left empty, the chart renders that Secret from livekit.* and turn.* below (old "secrets file" route).
+credentials:
+  existingSecret: ""
+
+# Image of the small init container that renders the config files (needs sh + awk)
+renderImage:
+  repository: busybox
+  tag: "1.36"
+  pullPolicy: IfNotPresent
+
+# Only used when credentials.existingSecret is empty
 livekit:
   apiKey: devkey
-  apiSecret: ""                    # REQUIRED - set in secrets file
+  apiSecret: ""
 
 # Coturn / TURN credentials, used by coturn and livekit-server turn_servers
 turn:
-  username: hbssturn
-  password: ""                     # REQUIRED - set in secrets file
+  username: hbssturn               # only used when credentials.existingSecret is empty
+  password: ""                     # only used when credentials.existingSecret is empty
   realm: qraie.ai
 
 # ---------------------------------------------------------------------
@@ -55,7 +70,7 @@ livekitServer:
   hostNetwork: true
   port: 7880
   rtc:
-    nodeIP: 50.250.39.163          # public IP of the node running livekit-server
+    nodeIP: ""                     # "" = advertise the node's own IP (LAN/VPN). Set the PUBLIC IP for outside callers
     useExternalIP: false
     tcpPort: 7881
     portRangeStart: 50100
@@ -137,8 +152,8 @@ coturn:
   tlsListeningPort: 5349
   minPort: 49152
   maxPort: 49200
-  relayIP: 192.168.85.34           # node private IP
-  externalIP: 50.250.39.163/192.168.85.34   # public/private mapping
+  relayIP: ""                      # "" = the node's own IP (HOST_IP)
+  externalIP: ""                   # "" = none (LAN). For outside callers: "<public IP>/<node IP>"
   tlsSecretName: ""                # "" = ingress.tls.secretName
   extraArgs: []
   resources:
@@ -191,10 +206,13 @@ app:
   # /vault/secrets in compose:
   #   none     - not mounted
   #   hostPath - mount the node's /vault/secrets (same as compose)
+  #   secret   - mount the Kubernetes Secret `secretName` at /vault/secrets (one file per key,
+  #              e.g. bridge-ctlops-config.json, gemini-config.json, livekit-config.json)
   #   injector - Vault Agent Injector; put its annotations in injectorAnnotations
   vault:
     mode: none
     hostPath: /vault/secrets
+    secretName: livekit-vault-files
     injectorAnnotations: {}
 
 livekitApi:
