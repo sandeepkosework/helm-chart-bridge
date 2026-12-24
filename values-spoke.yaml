@@ -14,7 +14,7 @@ global:
 
 domains:
   livekit: livekit.qraie.ai         # wss:// signalling -> livekit-server
-  api: livekit-api.qraie.ai         # https:// -> livekit-api
+  api: livekitstg.qraie.ai          # https:// dashboard + API -> livekit-api (same name as the old stack)
 
 ingress:
   className: stg-spoke-nginx        # this cluster's IngressClass (kubectl get ingressclass): the controller behind MetalLB .207
@@ -33,7 +33,7 @@ livekitServer:
     nodeIP: ""                      # "" = advertise the node's own IP (LAN / VPN). Public IP goes here later
     useExternalIP: false
   # The address browsers use to reach TURN. TURN runs on the NODE (hostNetwork), not behind the ingress,
-  # so it must NOT be livekita.qraie.ai (that name points at the ingress address). LAN/VPN test: the
+  # so it must NOT be the signalling hostname (that name points at the ingress address). LAN/VPN test: the
   # node IP. For outside callers use a name that resolves to the public IP forwarded to the node.
   turnServers:
     - host: 192.168.85.204
