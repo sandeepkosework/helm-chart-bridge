@@ -13,8 +13,8 @@ global:
     kubernetes.io/hostname: stg-spoke-worker-01
 
 domains:
-  livekit: livekit.qraie.ai         # wss:// signalling -> livekit-server
-  api: livekitstg.qraie.ai          # https:// dashboard + API -> livekit-api (same name as the old stack)
+  livekit: livekittest.qraie.ai     # wss:// signalling -> livekit-server
+  api: livekitteststg.qraie.ai      # https:// dashboard + API -> livekit-api
 
 ingress:
   className: stg-spoke-nginx        # this cluster's IngressClass (kubectl get ingressclass): the controller behind MetalLB .207
