@@ -136,3 +136,7 @@ Mounts: /tpl (templates, read-only) and /out (in-memory emptyDir shared with the
     - {name: config-tpl, mountPath: /tpl, readOnly: true}
     - {name: config, mountPath: /out}
 {{- end }}
+
+{{/* ServiceAccount and SecretStore used for the Vault login */}}
+{{- define "lk.serviceAccount" -}}livekit-stack{{- end }}
+{{- define "lk.secretStore" -}}livekit-vault{{- end }}

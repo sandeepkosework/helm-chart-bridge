@@ -30,6 +30,26 @@ ingress:
       enabled: false
       clusterIssuer: letsencrypt-prod
 
+# ---------------------------------------------------------------------
+# Secrets from Vault (External Secrets Operator), the same pattern as the bridge chart.
+# With vault.enabled the chart creates a ServiceAccount, a SecretStore (Kubernetes auth) and one
+# ExternalSecret per Secret below, and renders none of them itself. See templates/externalsecret.yaml.
+# ---------------------------------------------------------------------
+vault:
+  enabled: false
+  server: http://vault.vault.svc:8200
+  path: secret                     # KV v2 mount
+  version: v2
+  mountPath: kubernetes            # Kubernetes auth mount in Vault
+  role: livekit                    # Vault role bound to ServiceAccount livekit-stack in this namespace
+  basePath: secret/k8s/livekit-stg # <basePath>/credentials, /app-env, /vault-files
+  refreshInterval: 1m
+  ocirPullSecret:                  # OCIR image-pull credentials, shared with the other applications
+    enabled: true
+    secretName: ocir-regcred
+    remotePath: secret/k8s/ocir-pull-secret
+    refreshInterval: 1h
+
 # Credentials come from ONE Secret with the keys LIVEKIT_API_KEY, LIVEKIT_API_SECRET,
 # TURN_USERNAME and TURN_PASSWORD. Create it yourself and name it here:
 #   credentials.existingSecret: livekit-credentials
@@ -154,6 +174,8 @@ coturn:
   maxPort: 49200
   relayIP: ""                      # "" = the node's own IP (HOST_IP)
   externalIP: ""                   # "" = none (LAN). For outside callers: "<public IP>/<node IP>"
+  tls:
+    enabled: true                  # TURN over TLS needs a certificate Secret and a hostname that matches it
   tlsSecretName: ""                # "" = ingress.tls.secretName
   extraArgs: []
   resources:

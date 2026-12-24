@@ -6,7 +6,7 @@
 
 global:
   imagePullSecrets:
-    - name: ocir-regcred            # copy of the existing OCIR pull secret (check the name: kubectl get secret -A | grep -i ocir)
+    - name: ocir-regcred            # created by External Secrets from secret/k8s/ocir-pull-secret (vault.ocirPullSecret)
   storageClass: longhorn            # check: kubectl get sc
   # every pod on the spoke worker (.204); nothing is scheduled on the control-plane node
   nodeSelector:
@@ -19,12 +19,21 @@ domains:
 ingress:
   className: stg-spoke-nginx        # this cluster's IngressClass (kubectl get ingressclass): the controller behind MetalLB .207
   tls:
-    enabled: true
-    secretName: wildcard-tls        # copy of ingress-nginx/wildcard-tls (also used by coturn for TURN over TLS)
+    enabled: false                  # no tls section: ingress-nginx serves its default certificate (*.qraie.ai), as for the bridge tenants
 
-# Created by hand: LIVEKIT_API_KEY, LIVEKIT_API_SECRET, TURN_USERNAME, TURN_PASSWORD
+# Secrets come from Vault through External Secrets (see templates/externalsecret.yaml):
+#   secret/k8s/livekit-stg/credentials  -> Secret livekit-credentials (LIVEKIT_API_KEY, LIVEKIT_API_SECRET, TURN_USERNAME, TURN_PASSWORD)
+#   secret/k8s/livekit-stg/app-env      -> Secret app-env             (MONGO_URI, DEEPGRAM_API_KEY, TWILIO_*, ...)
+#   secret/k8s/livekit-stg/vault-files  -> Secret livekit-vault-files (the three /vault/secrets JSON files)
+#   secret/k8s/ocir-pull-secret         -> Secret ocir-regcred        (shared with the other applications)
+vault:
+  enabled: true
+  server: http://192.168.85.201:30820   # Vault NodePort, the address the bridge SecretStores use (vault.vault.svc does not resolve from this cluster)
+  role: livekit
+  basePath: secret/k8s/livekit-stg
+
 credentials:
-  existingSecret: livekit-credentials
+  existingSecret: livekit-credentials   # the name of the Secret External Secrets creates
 
 livekitServer:
   resources:
@@ -50,14 +59,15 @@ sip:
   useExternalIP: false              # LAN first; set true (or add a public address) for outside callers
 
 coturn:
+  tls:
+    enabled: false                  # TURN over TLS later: needs a hostname that points at the node and a certificate Secret
   resources:
     requests: {cpu: 50m}
   relayIP: ""                       # "" = the node's own IP
   externalIP: ""                    # later, for outside callers: "<public IP>/<node IP>"
 
 app:
-  # Created by hand: the whole .env plus MONGO_URI, TWILIO_TERMINATION_USER, TWILIO_TERMINATION_PASS
-  existingEnvSecret: app-env
+  existingEnvSecret: app-env        # the name of the Secret External Secrets creates from <basePath>/app-env
   mongoDbName: agent_configs
   vault:
     mode: secret                    # /vault/secrets/*.json come from the Secret livekit-vault-files

@@ -6,7 +6,31 @@ redis, livekit-api, livekit-agent, prometheus). MongoDB is external and is not d
 Service names are fixed (`livekit-server`, `redis`, `coturn`, ...) because the apps resolve them by name.
 Install only **one release per namespace**.
 
+## Secrets from Vault (External Secrets), the way the bridge application does it
+
+With `vault.enabled: true` (set in `values-spoke.yaml`) nothing is created by hand in the cluster. The chart creates a
+ServiceAccount, a SecretStore (Vault Kubernetes auth) and four ExternalSecrets; External Secrets turns these Vault
+paths into the Kubernetes Secrets the pods use, and refreshes them every minute:
+
+| Vault path (KV v2, mount `secret`) | Kubernetes Secret | Keys |
+|---|---|---|
+| `secret/k8s/livekit-stg/credentials` | `livekit-credentials` | `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`, `TURN_USERNAME`, `TURN_PASSWORD` |
+| `secret/k8s/livekit-stg/app-env` | `app-env` | one key per environment variable (`MONGO_URI`, `DEEPGRAM_API_KEY`, `TWILIO_*`, ...) |
+| `secret/k8s/livekit-stg/vault-files` | `livekit-vault-files` | one key per file under `/vault/secrets` (key = file name, value = file content) |
+| `secret/k8s/ocir-pull-secret` | `ocir-regcred` | `dockerconfigjson`, shared with the other applications |
+
+Adding or changing a variable is a Vault write (`vault kv patch secret/k8s/livekit-stg/app-env KEY=value`); the Secret follows
+within `vault.refreshInterval`. Pods read env at start, so restart them after a change (`kubectl -n livekit-stg rollout restart deploy`);
+the mounted `/vault/secrets` files update by themselves.
+
+Vault needs a policy and a Kubernetes-auth role for this namespace (read access to `secret/data/k8s/livekit-stg/*` and the OCIR
+secret only, bound to ServiceAccount `livekit-stack` in `livekit-stg`); the commands are in `doc/LIVEKIT_K8S_DEPLOYMENT.md`.
+The older routes (Secrets created by hand, or a values file) still work with `vault.enabled: false`.
+
 ## Install on the spoke cluster (manual `helm`, no Argo CD)
+
+The steps below create the Secrets by hand. With `vault.enabled: true` skip steps 2 and 3: the pull secret, the credentials and
+the environment come from Vault.
 
 All pods run on the spoke worker (`stg-spoke-worker-01`); the ingress is the same ingress-nginx / MetalLB
 address the bridge tenants use. No secret value is stored in the chart or in `values-spoke.yaml`.

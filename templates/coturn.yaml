@@ -46,9 +46,13 @@ spec:
             - --external-ip={{ $c.externalIP }}
             {{- end }}
             - --listening-port={{ $c.listeningPort }}
+            {{- if $c.tls.enabled }}
             - --tls-listening-port={{ $c.tlsListeningPort }}
             - --cert=/certs/tls.crt
             - --pkey=/certs/tls.key
+            {{- else }}
+            - --no-tls
+            {{- end }}
             - --min-port={{ $c.minPort }}
             - --max-port={{ $c.maxPort }}
             {{- range $c.extraArgs }}
@@ -57,15 +61,19 @@ spec:
           ports:
             - {name: turn-udp, containerPort: {{ $c.listeningPort }}, protocol: UDP}
             - {name: turn-tcp, containerPort: {{ $c.listeningPort }}, protocol: TCP}
+            {{- if $c.tls.enabled }}
             - {name: turns, containerPort: {{ $c.tlsListeningPort }}, protocol: TCP}
+            {{- end }}
           resources:
             {{- toYaml $c.resources | nindent 12 }}
+          {{- if $c.tls.enabled }}
           volumeMounts:
             - {name: certs, mountPath: /certs, readOnly: true}
       volumes:
         - name: certs
           secret:
             secretName: {{ include "lk.tlsSecret" $ }}
+          {{- end }}
 ---
 apiVersion: v1
 kind: Service
@@ -79,5 +87,7 @@ spec:
   ports:
     - {name: turn-udp, port: {{ $c.listeningPort }}, targetPort: turn-udp, protocol: UDP}
     - {name: turn-tcp, port: {{ $c.listeningPort }}, targetPort: turn-tcp, protocol: TCP}
+    {{- if $c.tls.enabled }}
     - {name: turns, port: {{ $c.tlsListeningPort }}, targetPort: turns, protocol: TCP}
+    {{- end }}
 {{- end }}
